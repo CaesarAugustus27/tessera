@@ -1,0 +1,77 @@
+CREATE TEMP TABLE t (s struct);
+INSERT INTO t VALUES (struct('id', 5, 'name', 'Marcus', 'mood', 'ok'::mood, 'home', ROW('Via Appia', 1)::address,
+                             'tags', ARRAY['a', 'b'], 'in', struct('city', 'Rzym'), 'none', NULL::date));
+SELECT get(s, 'id', NULL::int) + 1 AS id, pg_typeof(get(s, 'mood', NULL::mood)) AS mood,
+       (get(s, 'home', NULL::address)).zip, (get(s, 'tags', NULL::text[]))[2] AS tag FROM t;
+ id | mood | zip | tag 
+----+------+-----+-----
+  6 | mood |   1 | b
+(1 row)
+
+-- the fallback is for a missing field, not for a null one
+SELECT get(s, 'retries', 3) AS missing, get(s, 'none', date '2000-01-01') AS "null", get(s, 'retries', NULL::int) FROM t;
+ missing | null | get 
+---------+------+-----
+       3 |      |    
+(1 row)
+
+SELECT s ->> 'id' AS id, s ->> 'home' AS home, s ->> 'none' AS none, s ->> 'nope' AS nope FROM t;
+ id |      home       | none | nope 
+----+-----------------+------+------
+ 5  | ("Via Appia",1) |      | 
+(1 row)
+
+SELECT s -> 'in' ->> 'city' AS city, s -> 'home' ->> 'street' AS street, s -> 'nope' AS nope FROM t;
+ city |  street   | nope 
+------+-----------+------
+ Rzym | Via Appia | 
+(1 row)
+
+SELECT s -> 'id' FROM t;
+ERROR:  field "id" is integer, not a struct
+HINT:  Use ->> for its text, or get() for the value itself.
+SELECT s ? 'id' AS id, s ? 'none' AS none, s ? 'nope' AS nope FROM t;
+ id | none | nope 
+----+------+------
+ t  | t    | f
+(1 row)
+
+SELECT typeof(s, 'id') AS id, typeof(s, 'home') AS home, typeof(s, 'none') AS none, typeof(s, 'nope') AS nope FROM t;
+   id    |  home   | none | nope 
+---------+---------+------+------
+ integer | address | date | 
+(1 row)
+
+SELECT f.* FROM t, fields(s) f;
+ name |  type   |       value       
+------+---------+-------------------
+ id   | integer | 5
+ name | text    | Marcus
+ mood | mood    | ok
+ home | address | ("Via Appia",1)
+ tags | text[]  | {a,b}
+ in   | struct  | {city text: Rzym}
+ none | date    | 
+(7 rows)
+
+-- a field in an index and in a check
+CREATE TEMP TABLE events (body struct CHECK (typeof(body, 'id') = 'int'::regtype));
+INSERT INTO events SELECT struct('id', i, 'note', 'event ' || i) FROM generate_series(1, 2000) i;
+CREATE INDEX events_id ON events (get(body, 'id', NULL::int));
+ANALYZE events;
+EXPLAIN (COSTS OFF) SELECT * FROM events WHERE get(body, 'id', NULL::int) = 1234;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Index Scan using events_id on events
+   Index Cond: (get(body, 'id'::text, NULL::integer) = 1234)
+(2 rows)
+
+SELECT * FROM events WHERE get(body, 'id', NULL::int) = 1234;
+                    body                     
+---------------------------------------------
+ {id integer: 1234, note text: "event 1234"}
+(1 row)
+
+INSERT INTO events VALUES (struct('id', 'five'));
+ERROR:  new row for relation "events" violates check constraint "events_body_check"
+DETAIL:  Failing row contains ({id text: five}).

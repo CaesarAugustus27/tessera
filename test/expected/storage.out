@@ -1,0 +1,80 @@
+-- large values: compressed, moved out of line, and out of line inside the source
+CREATE TABLE big (id int, s struct);
+CREATE TABLE source (id int, body text);
+ALTER TABLE source ALTER body SET STORAGE EXTERNAL;
+INSERT INTO source SELECT i, string_agg(md5(i::text || j), '') FROM generate_series(1, 5) i, generate_series(1, 1000) j GROUP BY i;
+INSERT INTO big SELECT id, struct('id', id, 'body', body, 'after', id * 2::int8) FROM source;
+SELECT count(*), bool_and(get(s, 'body', NULL::text) = body AND get(s, 'after', NULL::int8) = big.id * 2) AS intact
+FROM big JOIN source USING (id);
+ count | intact 
+-------+--------
+     5 | t
+(1 row)
+
+TRUNCATE source;
+SELECT sum(length(s ->> 'body')) FROM big;
+  sum   
+--------
+ 160000
+(1 row)
+
+-- values PL/pgSQL keeps expanded
+CREATE FUNCTION collect() RETURNS struct LANGUAGE plpgsql AS $$
+DECLARE a int[] := '{}'; p person;
+BEGIN
+    FOR i IN 1..5 LOOP a := a || i; END LOOP;
+    p.id := 1; p.name := 'x';
+    RETURN struct('a', a, 'p', p);
+END $$;
+SELECT collect();
+                      collect                      
+---------------------------------------------------
+ {a integer[]: "{1,2,3,4,5}", p person: "(1,x,,)"}
+(1 row)
+
+-- binary form there and back
+CREATE TABLE copied (LIKE big);
+\getenv abs_builddir PG_ABS_BUILDDIR
+\set file :abs_builddir '/results/big.bin'
+COPY big TO :'file' (FORMAT binary);
+COPY copied FROM :'file' (FORMAT binary);
+SELECT count(*) FROM big JOIN copied USING (id, s);
+ count 
+-------
+     5
+(1 row)
+
+SELECT struct_send(struct('id', 5, 'x', NULL::text));
+                         struct_send                          
+--------------------------------------------------------------
+ \x00000002696400000000170000000400000005780000000019ffffffff
+(1 row)
+
+-- parallel workers
+CREATE TABLE many AS SELECT struct('n', i, 'mood', (enum_range(NULL::mood))[1 + i % 3]) AS s FROM generate_series(1, 20000) i;
+ANALYZE many;
+SET parallel_setup_cost = 0; SET parallel_tuple_cost = 0; SET min_parallel_table_scan_size = 0;
+SET debug_parallel_query = regress;
+SELECT s ->> 'mood' AS mood, sum(get(s, 'n', 0)) FROM many GROUP BY 1 ORDER BY 1;
+ mood  |   sum    
+-------+----------
+ happy | 66676667
+ ok    | 66670000
+ sad   | 66663333
+(3 rows)
+
+SELECT count(DISTINCT s) FROM many;
+ count 
+-------
+ 20000
+(1 row)
+
+-- as many fields as a row can have columns, and one more
+SELECT count(*) FROM fields((SELECT ('{' || string_agg(format('f%s int: %s', i, i), ', ') || '}')::struct FROM generate_series(1, 1664) i));
+ count 
+-------
+  1664
+(1 row)
+
+SELECT ('{' || string_agg(format('f%s int: %s', i, i), ', ') || '}')::struct FROM generate_series(1, 1665) i;
+ERROR:  a struct can have at most 1664 fields

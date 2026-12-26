@@ -1,0 +1,9 @@
+/build/
+/test/results/
+/test/regression.diffs
+/test/regression.out
+/pgdata/
+/kotlin/build/
+/kotlin/.gradle/
+/kotlin/.kotlin/
+.idea/

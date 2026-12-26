@@ -1,0 +1,6 @@
+# tessera extension
+comment = 'struct: a storable row that carries its own field names and types'
+default_version = 'dev'
+# no $libdir/ prefix, so dynamic_library_path is searched (handy for a dev build)
+module_pathname = 'tessera'
+relocatable = true

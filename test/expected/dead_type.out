@@ -1,0 +1,83 @@
+-- PostgreSQL does not know which types a struct uses, so nothing stops this
+CREATE TYPE doomed AS ENUM ('a', 'b');
+CREATE TYPE doomed_too AS (x int, y text);
+CREATE TEMP TABLE t AS SELECT struct('id', 1, 'd', 'a'::doomed, 'name', 'Marcus', 'dt', ROW(1, 'y')::doomed_too, 'n', 5::int8) AS s;
+DROP TYPE doomed, doomed_too;
+\set VERBOSITY terse
+\set SHOW_CONTEXT never
+-- OIDs differ from run to run
+CREATE FUNCTION attempt(q text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE r text; h text;
+BEGIN
+    EXECUTE q INTO r;
+    RETURN r;
+EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT;
+    RETURN 'ERROR: ' || regexp_replace(SQLERRM, '\d+', '#') || coalesce(' HINT: ' || nullif(h, ''), '');
+END $$;
+SELECT attempt('SELECT s FROM t');
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+SELECT attempt($$SELECT s ->> 'd' FROM t$$);
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+SELECT attempt($$SELECT s -> 'dt' FROM t$$);
+                                                         attempt                                                         
+-------------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "dt" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'dt'.
+(1 row)
+
+SELECT attempt($$SELECT get(s, 'd', NULL::text) FROM t$$);
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+SELECT attempt('SELECT s = s FROM t');
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+SELECT attempt('SELECT struct_hash(s) FROM t');
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+SELECT attempt('SELECT struct_send(s) FROM t');
+                                                        attempt                                                        
+-----------------------------------------------------------------------------------------------------------------------
+ ERROR: the type of field "d" (OID #) has been dropped HINT: The other fields are intact: remove this one with  - 'd'.
+(1 row)
+
+-- the rest can still be read, listed and saved
+SELECT get(s, 'id', NULL::int) AS id, s ->> 'name' AS name, get(s, 'n', NULL::int8) AS n, s ? 'd' AS has_d FROM t;
+ id |  name  | n | has_d 
+----+--------+---+-------
+  1 | Marcus | 5 | t
+(1 row)
+
+SELECT name, regexp_replace(type::text, '^\d+$', '#') AS type, value FROM t, fields(s);
+ name |  type   | value  
+------+---------+--------
+ id   | integer | 1
+ d    | #       | 
+ name | text    | Marcus
+ dt   | #       | 
+ n    | bigint  | 5
+(5 rows)
+
+UPDATE t SET s = s - 'd' - 'dt' || struct('d', 'a');
+SELECT s FROM t;
+                             s                              
+------------------------------------------------------------
+ {id integer: 1, name text: Marcus, n bigint: 5, d text: a}
+(1 row)
+

@@ -1,0 +1,112 @@
+-- rows to structs
+SELECT struct(p) FROM person p ORDER BY id;
+                                            struct                                            
+----------------------------------------------------------------------------------------------
+ {id integer: 1, name text: Marcus, home address: "(""Via Appia"",1)", born date: 04-26-0121}
+ {id integer: 2, name text: Livia, home address: null, born date: null}
+(2 rows)
+
+SELECT struct(r) FROM (SELECT 1 AS a, ROW(2, 'x') AS b, 'z' AS c) r;
+                              struct                              
+------------------------------------------------------------------
+ {a integer: 1, b struct: {f1 integer: 2, f2 text: x}, c text: z}
+(1 row)
+
+SELECT struct('r', ROW(1, 'x'));
+                 struct                  
+-----------------------------------------
+ {r struct: {f1 integer: 1, f2 text: x}}
+(1 row)
+
+SELECT struct(NULL::person);
+ struct 
+--------
+ 
+(1 row)
+
+SELECT struct(r) FROM (SELECT 1, 2) r;
+ERROR:  field "?column?" appears more than once
+-- and back
+SELECT (to_row(struct(p), NULL::person)).* FROM person p ORDER BY id;
+ id |  name  |      home       |    born    
+----+--------+-----------------+------------
+  1 | Marcus | ("Via Appia",1) | 04-26-0121
+  2 | Livia  |                 | 
+(2 rows)
+
+SELECT bool_and(to_row(struct(p), NULL::person) IS NOT DISTINCT FROM p) FROM person p;
+ bool_and 
+----------
+ t
+(1 row)
+
+SELECT to_row(struct('id', 9, 'unused', 'x'), p) FROM person p WHERE id = 1;
+                  to_row                   
+-------------------------------------------
+ (9,Marcus,"(""Via Appia"",1)",04-26-0121)
+(1 row)
+
+SELECT to_row(struct('home', struct('zip', 7)), NULL::person);
+   to_row    
+-------------
+ (,,"(,7)",)
+(1 row)
+
+SELECT * FROM to_record(struct('id', 5, 'n', 1.239, 'v', 'abc'::text)) AS r(id bigint, n numeric(10,2), missing text);
+ id |  n   | missing 
+----+------+---------
+  5 | 1.24 | 
+(1 row)
+
+SELECT * FROM to_record(struct('v', 'abcdef'::text)) AS r(v varchar(3));
+ERROR:  value too long for type character varying(3)
+SELECT to_record(struct('a', 1));
+ERROR:  to_record() needs a list of columns
+HINT:  Write  FROM to_record(s) AS r(id int, name text).
+SELECT to_row(struct('a', 1), 5);
+ERROR:  the second argument of to_row() must be of a named row type
+HINT:  Write  to_row(s, NULL::some_table), or use to_record() for other shapes.
+-- implicit conversions only
+SELECT get(struct('a', 5), 'a', NULL::numeric) AS widened, get(struct('a', 'x'::varchar), 'a', NULL::text) AS relabeled,
+       get(struct('a', 5::positive), 'a', NULL::int) AS from_domain, get(struct('a', 5), 'a', NULL::positive) AS to_domain;
+ widened | relabeled | from_domain | to_domain 
+---------+-----------+-------------+-----------
+       5 | x         |           5 |         5
+(1 row)
+
+SELECT get(struct('a', 5), 'a', NULL::text);
+ERROR:  field "a" is integer, not text
+SELECT get(struct('a', 5.5), 'a', NULL::int);
+ERROR:  field "a" is numeric, not integer
+SELECT get(struct('a', -5), 'a', NULL::positive);
+ERROR:  value for domain positive violates check constraint "positive_check"
+SELECT get(struct('a', NULL::text), 'a', NULL::required);
+ERROR:  domain required does not allow null values
+-- this one would depend on TimeZone
+SELECT get(struct('d', date '2026-12-26'), 'd', NULL::timestamptz);
+ERROR:  field "d" is date, and converting it to timestamp with time zone depends on session settings
+HINT:  Read it as date and cast the result.
+-- constructor errors
+SELECT struct('a', 1, 'b');
+ERROR:  struct() takes a row, or pairs of a field name and a value
+SELECT struct(1, 2);
+ERROR:  argument 1 of struct() is a field name and must be text, not integer
+SELECT struct(NULL::text, 2);
+ERROR:  argument 1 of struct() is a field name and cannot be null
+SELECT struct('', 2);
+ERROR:  a field name cannot be empty
+SELECT struct('a', 1, 'a', 2);
+ERROR:  field "a" appears more than once
+SELECT struct(repeat('x', 64), 1);
+ERROR:  field name "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" is longer than 63 bytes
+SELECT struct(VARIADIC ARRAY['a', 'b', 'c', 'd']);
+         struct         
+------------------------
+ {a text: b, c text: d}
+(1 row)
+
+-- an array of rows is not a row, even with one row in it
+SELECT struct(VARIADIC array_agg(p)) FROM person p WHERE id = 1;
+ERROR:  struct() takes a row, or pairs of a field name and a value
+SELECT struct(VARIADIC array_agg(p)) FROM person p WHERE id <= 2;
+ERROR:  argument 1 of struct() is a field name and must be text, not person

@@ -1,0 +1,157 @@
+-- what is written is what can be read back
+CREATE TEMP TABLE samples (id int GENERATED ALWAYS AS IDENTITY, s struct);
+INSERT INTO samples (s) VALUES
+    (struct()),
+    (struct('id', 5, 'big', 5::int8, 'small', 5::int2, 'ok', true, 'x', 1.5::float8)),
+    (struct('empty', '', 'null', 'null', 'none', NULL::text, 'quote', 'a "b" \ c', 'braces', '{a, b}')),
+    (struct('mood', 'ok'::mood, 'home', ROW('Via Appia', 1)::address, 'n', 5::positive)),
+    (struct('tags', ARRAY['a', 'b c'], 'span', int4range(1, 5), 'moods', '{ok,sad}'::mood[])),
+    (struct('c', 'abc'::char(5), 'b', B'101', 'q', 'x'::"char", 'v', 'abc'::varchar(5))),
+    (struct('in', struct('deeper', struct('city', 'Rzym')), 'list', ARRAY[struct('a', 1), struct('b', 'x y')])),
+    (struct('odd', ROW(1)::"Odd: type", 'two words', 1, 'userName', 2, 'a"b', 3, 'łódź', 4)),
+    (struct('t', '2026-12-26 12:30:00'::timestamp, 'time', '12:30'::time));
+SELECT s FROM samples ORDER BY id;
+                                                        s                                                         
+------------------------------------------------------------------------------------------------------------------
+ {}
+ {id integer: 5, big bigint: 5, small smallint: 5, ok boolean: t, x double precision: 1.5}
+ {empty text: "", null text: "null", none text: null, quote text: "a ""b"" \\ c", braces text: "{a, b}"}
+ {mood mood: ok, home address: "(""Via Appia"",1)", n positive: 5}
+ {tags text[]: "{a,""b c""}", span int4range: "[1,5)", moods mood[]: "{ok,sad}"}
+ {c bpchar: "abc  ", b "bit": 101, q "char": x, v character varying: abc}
+ {in struct: {deeper struct: {city text: Rzym}}, list struct[]: "{""{a integer: 1}"",""{b text: \\""x y\\""}""}"}
+ {odd "Odd: type": (1), "two words" integer: 1, userName integer: 2, "a""b" integer: 3, łódź integer: 4}
+ {t timestamp without time zone: "Sat Dec 26 12:30:00 2026", time time without time zone: 12:30:00}
+(9 rows)
+
+SELECT id FROM samples WHERE s::text::struct IS DISTINCT FROM s;
+ id 
+----
+(0 rows)
+
+-- the same from a session that sees no schema but pg_catalog, like pg_dump's
+CREATE FUNCTION as_dumped(s struct) RETURNS text LANGUAGE plpgsql SET search_path = '' AS
+    $$ BEGIN RETURN s::text; END $$;
+SELECT as_dumped(s) FROM samples WHERE id IN (4, 7, 8) ORDER BY id;
+                                                               as_dumped                                                               
+---------------------------------------------------------------------------------------------------------------------------------------
+ {mood public.mood: ok, home public.address: "(""Via Appia"",1)", n public.positive: 5}
+ {in public.struct: {deeper public.struct: {city text: Rzym}}, list public.struct[]: "{""{a integer: 1}"",""{b text: \\""x y\\""}""}"}
+ {odd public."Odd: type": (1), "two words" integer: 1, userName integer: 2, "a""b" integer: 3, łódź integer: 4}
+(3 rows)
+
+SELECT id FROM samples WHERE as_dumped(s)::struct <> s;
+ id 
+----
+(0 rows)
+
+-- spacing and quoting are free
+SELECT ' { a int:5 ,"b c"   text :  x , "d" text:"null",e text:NULL } '::struct;
+                           struct                            
+-------------------------------------------------------------
+ {a integer: 5, "b c" text: x, d text: "null", e text: null}
+(1 row)
+
+SELECT '{n numeric(10,2): 1.239, t timestamp with time zone: null}'::struct;
+                       struct                        
+-----------------------------------------------------
+ {n numeric: 1.24, t timestamp with time zone: null}
+(1 row)
+
+-- what cannot be read
+SELECT ''::struct;
+ERROR:  invalid input syntax for type struct: ""
+LINE 1: SELECT ''::struct;
+               ^
+DETAIL:  A struct starts with "{".
+SELECT '{'::struct;
+ERROR:  invalid input syntax for type struct: "{"
+LINE 1: SELECT '{'::struct;
+               ^
+DETAIL:  A field name is missing.
+SELECT '{a: 5}'::struct;
+ERROR:  invalid input syntax for type struct: "{a: 5}"
+LINE 1: SELECT '{a: 5}'::struct;
+               ^
+DETAIL:  Field "a" needs a type, as in  a text: value.
+SELECT '{a int}'::struct;
+ERROR:  invalid input syntax for type struct: "{a int}"
+LINE 1: SELECT '{a int}'::struct;
+               ^
+DETAIL:  Field "a" needs a type, as in  a text: value.
+SELECT '{a int: }'::struct;
+ERROR:  invalid input syntax for type struct: "{a int: }"
+LINE 1: SELECT '{a int: }'::struct;
+               ^
+DETAIL:  Field "a" has no value.
+SELECT '{a int: 5'::struct;
+ERROR:  invalid input syntax for type struct: "{a int: 5"
+LINE 1: SELECT '{a int: 5'::struct;
+               ^
+DETAIL:  Expected "," or "}" after field "a".
+SELECT '{a int: 5 6}'::struct;
+ERROR:  invalid input syntax for type struct: "{a int: 5 6}"
+LINE 1: SELECT '{a int: 5 6}'::struct;
+               ^
+DETAIL:  Expected "," or "}" after field "a".
+SELECT '{a int: 5,}'::struct;
+ERROR:  invalid input syntax for type struct: "{a int: 5,}"
+LINE 1: SELECT '{a int: 5,}'::struct;
+               ^
+DETAIL:  A field name is missing.
+SELECT '{a int: 5} x'::struct;
+ERROR:  invalid input syntax for type struct: "{a int: 5} x"
+LINE 1: SELECT '{a int: 5} x'::struct;
+               ^
+DETAIL:  Unexpected "x" after the closing brace.
+SELECT '{a text: "x}'::struct;
+ERROR:  invalid input syntax for type struct: "{a text: "x}"
+LINE 1: SELECT '{a text: "x}'::struct;
+               ^
+DETAIL:  A quoted string is not closed.
+SELECT '{"" text: x}'::struct;
+ERROR:  invalid input syntax for type struct: "{"" text: x}"
+LINE 1: SELECT '{"" text: x}'::struct;
+               ^
+DETAIL:  A field name is missing.
+SELECT '{a int: five}'::struct;
+ERROR:  invalid input syntax for type integer: "five"
+LINE 1: SELECT '{a int: five}'::struct;
+               ^
+SELECT '{a nosuchtype: 5}'::struct;
+ERROR:  type "nosuchtype" does not exist
+LINE 1: SELECT '{a nosuchtype: 5}'::struct;
+               ^
+SELECT '{a int: 5, a text: x}'::struct;
+ERROR:  field "a" appears more than once
+LINE 1: SELECT '{a int: 5, a text: x}'::struct;
+               ^
+SELECT '{a record: 5}'::struct;
+ERROR:  field "a" cannot be of pseudo-type record
+LINE 1: SELECT '{a record: 5}'::struct;
+               ^
+SELECT '{a positive: -1}'::struct;
+ERROR:  value for domain positive violates check constraint "positive_check"
+LINE 1: SELECT '{a positive: -1}'::struct;
+               ^
+SELECT '{a required: null}'::struct;
+ERROR:  domain required does not allow null values
+LINE 1: SELECT '{a required: null}'::struct;
+               ^
+-- and the same without raising an error
+SELECT v, pg_input_is_valid(v, 'struct') FROM (VALUES
+    ('{a int: 5}'), ('{a int: five}'), ('{a nosuchtype: 5}'), ('{a positive: -1}'),
+    ('{a record: 5}'), ('{a: 5}'), ('{b struct: {a int: x}}'), ('{'), ('{a int: 5} x')) v(v);
+           v            | pg_input_is_valid 
+------------------------+-------------------
+ {a int: 5}             | t
+ {a int: five}          | f
+ {a nosuchtype: 5}      | f
+ {a positive: -1}       | f
+ {a record: 5}          | f
+ {a: 5}                 | f
+ {b struct: {a int: x}} | f
+ {                      | f
+ {a int: 5} x           | f
+(9 rows)
+
